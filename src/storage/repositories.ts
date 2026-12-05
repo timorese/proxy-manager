@@ -1,4 +1,4 @@
-import type { PacSource, ProxyServer, Rule, RuntimeState, Settings } from '../types/index.ts';
+import type { FailoverRecord, PacSource, ProxyServer, Rule, RuntimeState, Settings } from '../types/index.ts';
 
 /**
  * Repository interfaces. UI, service worker and tests depend on these only; no consumer touches
@@ -50,6 +50,12 @@ export interface StateRepository {
   set(state: RuntimeState): Promise<void>;
 }
 
+/** DIRECT-failover state; written only by the failover controller in the worker. */
+export interface FailoverStore {
+  get(): Promise<FailoverRecord>;
+  set(record: FailoverRecord): Promise<void>;
+}
+
 export interface Repositories {
   rules: RuleRepository;
   pacs: PacRepository;
@@ -57,4 +63,5 @@ export interface Repositories {
   settings: SettingsRepository;
   revision: RevisionStore;
   state: StateRepository;
+  failover: FailoverStore;
 }

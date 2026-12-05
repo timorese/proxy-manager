@@ -54,7 +54,7 @@ export function createSettingsView(): View {
   };
   const failover = check(
     t('Fall back to DIRECT if the proxy is down'),
-    t('Appends "; DIRECT" to proxy chains'),
+    t('Only while the proxy has been unreachable for 3 s; switches back by itself when it answers again'),
     () => s().failoverDirect,
     (v) => void saveSettings({ failoverDirect: v }).then(() => syncNow()),
   );

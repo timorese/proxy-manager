@@ -21,9 +21,9 @@ const cfg = (n: number, rules = makeRules(n)): PacConfig => ({
 
 describe.each([
   [100, 1_300, 200],
-  [1000, 9_500, 300],
-  [10_000, 95_000, 600],
-  [50_000, 480_000, 2_000],
+  [1000, 6_000, 300],
+  [10_000, 40_000, 600],
+  [50_000, 155_000, 2_000],
 ])('%i rules', (n, maxBytes, maxCompileMs) => {
   const rules = makeRules(n);
   const c = cfg(n, rules);

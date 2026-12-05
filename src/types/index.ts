@@ -49,7 +49,10 @@ export interface Settings {
   enabled: boolean;
   /** What happens to hosts that match no rule. */
   mode: Mode;
-  /** Append `; DIRECT` to proxy chains so a dead proxy does not black-hole traffic. */
+  /**
+   * Go DIRECT while every proxy is unreachable. Managed by the worker (src/background/failover.ts), not by Chrome:
+   * `; DIRECT` is appended only while the proxy is actually down and removed again when it comes back.
+   */
   failoverDirect: boolean;
   /** Plain host names (no dots, e.g. `intranet`) bypass the proxy when no rule matched. */
   bypassLocal: boolean;
@@ -96,6 +99,8 @@ export interface RuntimeState {
   rulesTotal: number;
   proxiesCount: number;
   errors: AppError[];
+  /** Display only: when the applied PAC goes DIRECT because the proxy is down, the time of the next retry; else 0. */
+  fallbackUntil: number;
 }
 
 export const EMPTY_STATE: RuntimeState = {
@@ -108,4 +113,22 @@ export const EMPTY_STATE: RuntimeState = {
   rulesTotal: 0,
   proxiesCount: 0,
   errors: [],
+  fallbackUntil: 0,
 };
+
+/**
+ * DIRECT-failover state, written only by the failover controller (its own storage key, so a sync that is
+ * already running can never overwrite it). `since === 0` means normal operation: chains have no `; DIRECT`.
+ */
+export interface FailoverRecord {
+  /** When the proxy was declared down and `; DIRECT` was added. 0 = normal. */
+  since: number;
+  /** Index into the retry schedule; grows while returning keeps failing. */
+  step: number;
+  /** When the worker removes `; DIRECT` again to test the proxy. */
+  retryAt: number;
+  /** Last time the worker removed `; DIRECT`. An error soon after means the proxy is still down. */
+  returnedAt: number;
+}
+
+export const EMPTY_FAILOVER: FailoverRecord = { since: 0, step: 0, retryAt: 0, returnedAt: 0 };

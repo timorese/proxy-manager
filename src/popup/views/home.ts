@@ -99,6 +99,8 @@ export function createHomeView(): View {
   // ---- current site: which route applies, and one-click "add to list" ------------------------
   let siteHost = '';
   let siteRules: Rule[] = [];
+  /** The active tab was still loading `siteHost` when the popup opened (e.g. a blocked site hanging until timeout). */
+  let pendingNav: { tabId: number; url: string } | undefined;
   const siteName = h('b', { class: 'mono ellipsis' });
   const siteRoute = h('span', { class: 'badge' });
   const siteVia = h('div', { class: 'small muted' });
@@ -178,6 +180,14 @@ export function createHomeView(): View {
     rulesState.dirty = true;
     await commit();
     await loadSiteRules();
+    if (pendingNav) {
+      // The hanging request was started under the old routing and would keep waiting for its timeout:
+      // install the new PAC first, then start the navigation again so it takes the new route at once.
+      const nav = pendingNav;
+      pendingNav = undefined;
+      await syncNow().catch(() => undefined);
+      await chrome.tabs.update(nav.tabId, { url: nav.url }).catch(() => undefined);
+    }
   }
 
   const initSite = async () => {
@@ -187,7 +197,12 @@ export function createHomeView(): View {
     else {
       try {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        siteHost = hostOfUrl(tab?.url);
+        // While a navigation is in flight the new address is only in `pendingUrl`; `url` still holds the previous
+        // page (or the New Tab page) until the site answers or Chrome gives up. activeTab exposes both.
+        const pendingHost = hostOfUrl(tab?.pendingUrl);
+        siteHost = pendingHost || hostOfUrl(tab?.url);
+        if (pendingHost && tab?.id !== undefined && tab.pendingUrl)
+          pendingNav = { tabId: tab.id, url: tab.pendingUrl };
       } catch {
         siteHost = '';
       }
@@ -229,17 +244,35 @@ export function createHomeView(): View {
     setText(stRules, String(s.rules));
     setText(stPac, s.pac);
     const errors = collectErrors(state, pacs);
-    const nodes = errors.map((e) =>
-      h(
-        'div',
-        {
-          class: e.code === 'proxy_rejected' || e.code === 'controlled_by_other' ? 'alert' : 'alert warn',
-          style: 'margin-bottom:6px',
-        },
-        h('b', { text: `${t(ERROR_TITLE[e.code])}. ` }),
-        e.message,
+    const fallback =
+      settings.enabled && state.fallbackUntil > 0
+        ? [
+            h('div', {
+              class: 'alert warn',
+              style: 'margin-bottom:6px',
+              text: t('Proxy unreachable: going DIRECT. Next check at {time}.', {
+                time: new Date(state.fallbackUntil).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                }),
+              }),
+            }),
+          ]
+        : [];
+    const nodes = [
+      ...fallback,
+      ...errors.map((e) =>
+        h(
+          'div',
+          {
+            class: e.code === 'proxy_rejected' || e.code === 'controlled_by_other' ? 'alert' : 'alert warn',
+            style: 'margin-bottom:6px',
+          },
+          h('b', { text: `${t(ERROR_TITLE[e.code])}. ` }),
+          e.message,
+        ),
       ),
-    );
+    ];
     if (nodes.length <= 1) setChildren(alerts, ...nodes);
     else {
       // Several problems must not push the controls off a 540 px popup: show the first, fold the rest.

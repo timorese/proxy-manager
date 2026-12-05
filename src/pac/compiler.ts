@@ -16,6 +16,8 @@ export interface PacConfig {
   rules: readonly Pick<Rule, 'pattern' | 'action'>[];
   /** Enabled, already validated PAC source texts, in priority order. */
   sources: readonly { id: string; text: string }[];
+  /** Host always answered with the proxy chain (the failover controller's health probe). */
+  probeHost?: string;
 }
 
 export interface NormalizedConfig {
@@ -24,6 +26,7 @@ export interface NormalizedConfig {
   bypassLocal: boolean;
   overridePac: boolean;
   sources: readonly { id: string; text: string }[];
+  probeHost: string; // '' = none
   /** Effective rules after dedupe + redundancy elimination, keyed by normalised pattern. */
   exact: Map<string, Action>;
   wild: Map<string, Action>;
@@ -104,6 +107,7 @@ export function normalize(cfg: PacConfig): NormalizedConfig {
     bypassLocal: cfg.bypassLocal,
     overridePac: Boolean(cfg.overridePac) && hasProxy && hasPac,
     sources: cfg.sources,
+    probeHost: hasProxy && cfg.probeHost ? cfg.probeHost : '',
     exact,
     wild,
     stats: { rulesIn: cfg.rules.length, invalid, duplicates, redundant },
@@ -119,9 +123,51 @@ function pack(map: Map<string, Action>): Map<number, string[]> {
     if (!list) byCode.set(code, (list = []));
     list.push(host);
   }
-  for (const list of byCode.values()) list.sort(); // stable output => stable hash
   return byCode;
 }
+
+/** Longest shared prefix a table entry can reuse: one marker letter, `A` (0) .. `Z` (25). */
+const MAX_SHARED = 25;
+
+/**
+ * Host table encoding (about half the size of a space-separated list for real block lists, e.g. 81k hosts:
+ * 1.21 MB -> 0.64 MB). Hosts are grouped by their last label, the group suffix (".ru") is written once,
+ * and the sorted names are front-coded: each entry is one upper-case letter telling how many leading
+ * characters to take from the previous name (`A` = 0 .. `Z` = 25) followed by the rest. Normalised hosts
+ * are lower-case, so the letter also delimits entries. Output is sorted => deterministic => stable hash.
+ * The PAC decodes this once at load into the same hash table as before: lookups are unchanged.
+ */
+export function encodeHostGroups(hosts: readonly string[]): [suffix: string, encoded: string][] {
+  const groups = new Map<string, string[]>();
+  for (const h of hosts) {
+    const dot = h.lastIndexOf('.');
+    const suffix = dot < 0 ? '' : h.slice(dot);
+    const name = dot < 0 ? h : h.slice(0, dot);
+    let g = groups.get(suffix);
+    if (!g) groups.set(suffix, (g = []));
+    g.push(name);
+  }
+  const out: [string, string][] = [];
+  for (const suffix of [...groups.keys()].sort()) {
+    const names = (groups.get(suffix) ?? []).sort();
+    let prev = '';
+    let enc = '';
+    for (const name of names) {
+      const max = Math.min(prev.length, name.length, MAX_SHARED);
+      let k = 0;
+      while (k < max && prev.charCodeAt(k) === name.charCodeAt(k)) k++;
+      enc += String.fromCharCode(65 + k) + name.slice(k);
+      prev = name;
+    }
+    out.push([suffix, enc]);
+  }
+  return out;
+}
+
+/** PAC-side decoder of encodeHostGroups(): L(suffix, encoded, action, table). ES5, one pass, no regex. */
+const DECODER =
+  'function L(x,s,a,t){for(var i=0,n=s.length,p="",j,c,h;i<n;i=j){for(j=i+1;j<n;j++){c=s.charCodeAt(j);if(c>64&&c<91)break}' +
+  'h=p.slice(0,s.charCodeAt(i)-65)+s.slice(i+1,j);t[h+x]=a;p=h}}';
 
 /** compile(): NormalizedConfig -> PAC text. Pure and deterministic. */
 export function compile(n: NormalizedConfig): CompileResult {
@@ -138,6 +184,7 @@ export function compile(n: NormalizedConfig): CompileResult {
 
   const usesProxy =
     n.overridePac || fallback === 'proxy' || [...exact.keys(), ...wild.keys()].includes(ACTION_CODE.proxy);
+  const probe = usesProxy && n.probeHost !== ''; // nothing to probe when nothing is routed to the proxy
   const usesPac = fallback === 'pac' || [...exact.keys(), ...wild.keys()].includes(ACTION_CODE.pac);
 
   let out = 'var D="DIRECT"';
@@ -160,7 +207,7 @@ export function compile(n: NormalizedConfig): CompileResult {
   const hasExact = exact.size > 0;
   const hasWild = wild.size > 0;
   if (hasExact || hasWild) {
-    out += 'function L(s,a,t){for(var i=0,l=s.split(" ");i<l.length;i++)t[l[i]]=a}';
+    out += DECODER;
     if (hasExact) out += 'var E=Object.create(null);';
     if (hasWild) out += 'var W=Object.create(null);';
     for (const [table, packed] of [
@@ -169,7 +216,10 @@ export function compile(n: NormalizedConfig): CompileResult {
     ] as const) {
       for (const code of [1, 2, 3]) {
         const list = packed.get(code);
-        if (list) out += `L("${list.join(' ')}",${code},${table});`;
+        if (!list) continue;
+        // Hosts are [a-z0-9._-] only (normalizePattern), so the literal needs no escaping.
+        for (const [suffix, enc] of encodeHostGroups(list))
+          out += `L("${suffix}","${enc}",${code},${table});`;
       }
     }
   }
@@ -177,6 +227,7 @@ export function compile(n: NormalizedConfig): CompileResult {
   const ret = (code: number, tail = ''): string =>
     (code === 1 ? 'return D' : code === 2 ? 'return P' : 'return Q(u,h)') + tail;
   out += 'function FindProxyForURL(u,h){';
+  if (probe) out += `if(h===${JSON.stringify(n.probeHost)})return P;`;
   if (hasExact || hasWild) {
     out += 'if(h.charCodeAt(h.length-1)===46)h=h.slice(0,-1);var a';
     if (hasExact && hasWild)

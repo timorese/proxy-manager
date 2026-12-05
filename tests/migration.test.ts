@@ -74,7 +74,7 @@ describe('legacy -> new model mapping', () => {
     await applyMigration(mapLegacy({ ...LEGACY, pacScripts: [] }), env.repos);
     await env.engine.sync();
     const f = loadPac(env.proxy.pac());
-    expect(resolveHost(f, 'maps.google.com')).toBe('SOCKS5 1.2.3.4:1080; PROXY proxy.example:3128; DIRECT');
+    expect(resolveHost(f, 'maps.google.com')).toBe('SOCKS5 1.2.3.4:1080; PROXY proxy.example:3128');
     expect(resolveHost(f, 'mail.google.com')).toBe('DIRECT');
     expect(resolveHost(f, 'other.org')).toBe('DIRECT');
   });

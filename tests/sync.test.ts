@@ -31,7 +31,7 @@ describe('integration: config -> PAC -> chrome.proxy', () => {
     expect(r.applied).toBe(true);
     expect(env.proxy.calls).toHaveLength(1);
     const f = loadPac(env.proxy.pac());
-    const chain = 'SOCKS5 127.0.0.1:1080; DIRECT';
+    const chain = 'SOCKS5 127.0.0.1:1080'; // no `; DIRECT` until the failover controller declares the proxy down
     expect(resolveHost(f, 'mail.google.com')).toBe('DIRECT');
     expect(resolveHost(f, 'maps.google.com')).toBe(chain);
     expect(resolveHost(f, 'google.com')).toBe(chain);
@@ -82,9 +82,38 @@ describe('integration: config -> PAC -> chrome.proxy', () => {
     ]);
     await env.repos.revision.bump();
     await env.engine.sync();
-    expect(resolveHost(loadPac(env.proxy.pac()), 'x.org')).toBe(
-      'SOCKS5 127.0.0.1:1080; SOCKS5 backup:1080; HTTPS proxy.example.com:443; DIRECT',
-    );
+    const chain = 'SOCKS5 127.0.0.1:1080; SOCKS5 backup:1080; HTTPS proxy.example.com:443';
+    expect(resolveHost(loadPac(env.proxy.pac()), 'x.org')).toBe(chain);
+  });
+
+  it('`; DIRECT` is appended only while the failover controller says the proxy is down', async () => {
+    const env = makeEnv();
+    await setup(env, { mode: 'proxy' });
+    let r = await env.engine.sync();
+    expect(resolveHost(loadPac(env.proxy.pac()), 'x.org')).toBe('SOCKS5 127.0.0.1:1080');
+    expect(r.state.fallbackUntil).toBe(0);
+
+    await env.repos.failover.set({ since: 1, step: 0, retryAt: 31_000, returnedAt: 0 });
+    r = await env.engine.sync({ force: true });
+    expect(r.applied).toBe(true);
+    expect(resolveHost(loadPac(env.proxy.pac()), 'x.org')).toBe('SOCKS5 127.0.0.1:1080; DIRECT');
+    expect(r.state.fallbackUntil).toBe(31_000);
+
+    await env.repos.settings.update({ failoverDirect: false }); // user turned failover off meanwhile
+    r = await env.engine.sync({ force: true });
+    expect(resolveHost(loadPac(env.proxy.pac()), 'x.org')).toBe('SOCKS5 127.0.0.1:1080');
+    expect(r.state.fallbackUntil).toBe(0);
+
+    await env.repos.settings.update({ failoverDirect: true });
+    await env.repos.failover.set({ since: 0, step: 0, retryAt: 0, returnedAt: 40_000 });
+    r = await env.engine.sync({ force: true });
+    expect(resolveHost(loadPac(env.proxy.pac()), 'x.org')).toBe('SOCKS5 127.0.0.1:1080');
+    // normal -> falling back -> normal: each transition installs a different PAC text, which is what resets
+    // Chrome's bad-proxy memory (re-setting an identical value does not)
+    const texts = env.proxy.calls.map((c) => c.value?.pacScript?.data);
+    expect(texts[1]).not.toBe(texts[0]);
+    expect(texts[2]).not.toBe(texts[1]);
+    expect(texts[3]).toBe(texts[0]);
   });
 
   it('invalid PAC source is excluded, reported, and does not break the rest', async () => {

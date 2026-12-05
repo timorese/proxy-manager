@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildIndex, lookup } from '../src/domain-rules/matcher.ts';
-import { compilePac, type PacConfig } from '../src/pac/compiler.ts';
+import { compilePac, encodeHostGroups, type PacConfig } from '../src/pac/compiler.ts';
 import type { Action, ProxyServer, Rule } from '../src/types/index.ts';
 import { loadPac, resolveHost } from './helpers/pac-runner.ts';
 
@@ -277,5 +277,105 @@ describe("PacCompiler: override PAC proxies with the user's own", () => {
       ).text,
     );
     expect(resolveHost(f, 'blocked.example')).toBe('SOCKS5 1.2.3.4:1080; DIRECT');
+  });
+});
+
+describe('PacCompiler: compact host tables', () => {
+  const P: ProxyServer = { id: 'p', scheme: 'socks5', host: '127.0.0.1', port: 1080, enabled: true };
+  const compileHosts = (patterns: string[]) =>
+    compilePac({
+      mode: 'direct',
+      failoverDirect: false,
+      bypassLocal: false,
+      proxies: [P],
+      rules: patterns.map((pattern) => ({ pattern, action: 'proxy' as Action })),
+      sources: [],
+    }).text;
+
+  it('front-codes by group: shared prefixes, dots inside names, dotless hosts, prefix cap of 25', () => {
+    const long = 'a'.repeat(40);
+    const hosts = [
+      'intranet', // dotless: its own group with an empty suffix
+      'a.ru',
+      'ab.ru',
+      'abc.ru',
+      'abd.ru',
+      'b.abc.ru', // dot inside the name part
+      `${long}.com`,
+      `${long}b.com`, // shares 40 chars, only 25 are reusable
+      `${long}c.com`,
+      'xn--e1afmkfd.xn--p1ai',
+      'under_score-x.net',
+    ];
+    const groups = encodeHostGroups(hosts);
+    expect(groups.map(([suffix]) => suffix)).toEqual(['', '.com', '.net', '.ru', '.xn--p1ai']);
+    expect(groups.find(([s]) => s === '.ru')?.[1]).toBe('AaBbCcCdAb.abc');
+    const f = loadPac(compileHosts(hosts.map((h) => `*.${h}`)));
+    for (const h of hosts) expect(resolveHost(f, `x.${h}`)).toBe('SOCKS5 127.0.0.1:1080');
+    for (const miss of [
+      'abe.ru',
+      'b.ru',
+      'ru',
+      `${long}d.com`,
+      `${long.slice(1)}b.com`,
+      'xn--p1ai',
+      'intranet2',
+    ])
+      expect(resolveHost(f, miss)).toBe('DIRECT');
+  });
+
+  it('every host round-trips (exact and wildcard, 20k random names)', () => {
+    let seed = 7; // mulberry32: deterministic, and (unlike a plain LCG) its low bits do not cycle
+    const rnd = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+      return ((x ^ (x >>> 14)) >>> 0) % n;
+    };
+    const abc = 'abcdefghijklmnopqrstuvwxyz0123456789-_';
+    const tlds = ['ru', 'com', 'net', 'org', 'xn--p1ai', 'co.uk'];
+    const set = new Set<string>();
+    while (set.size < 20_000) {
+      let name = abc[rnd(26)] ?? 'a';
+      for (let i = rnd(14); i > 0; i--) name += abc[rnd(abc.length)];
+      set.add(`${name}x.${tlds[rnd(tlds.length)]}`);
+    }
+    const hosts = [...set];
+    const exact = hosts.filter((_, i) => i % 2 === 0);
+    const wild = hosts.filter((_, i) => i % 2 === 1);
+    const f = loadPac(compileHosts([...exact, ...wild.map((h) => `*.${h}`)]));
+    for (const h of exact) expect(resolveHost(f, h)).toBe('SOCKS5 127.0.0.1:1080');
+    for (const h of wild) expect(resolveHost(f, `sub.${h}`)).toBe('SOCKS5 127.0.0.1:1080');
+    for (const h of exact.slice(0, 500)) expect(resolveHost(f, `sub.${h}`)).toBe('DIRECT');
+  });
+});
+
+describe('PacCompiler: failover probe host', () => {
+  const P: ProxyServer = { id: 'p', scheme: 'socks5', host: '127.0.0.1', port: 1080, enabled: true };
+  const base: PacConfig = {
+    mode: 'direct',
+    failoverDirect: false,
+    bypassLocal: true,
+    proxies: [P],
+    rules: [{ pattern: '*.blocked.example', action: 'proxy' }],
+    sources: [],
+    probeHost: 'probe.pac-proxy-manager.invalid',
+  };
+  it('always goes to the proxy chain, with DIRECT only while falling back', () => {
+    expect(resolveHost(loadPac(compilePac(base).text), 'probe.pac-proxy-manager.invalid')).toBe(
+      'SOCKS5 127.0.0.1:1080',
+    );
+    expect(
+      resolveHost(
+        loadPac(compilePac({ ...base, failoverDirect: true }).text),
+        'probe.pac-proxy-manager.invalid',
+      ),
+    ).toBe('SOCKS5 127.0.0.1:1080; DIRECT');
+  });
+  it('is left out when nothing uses the proxy', () => {
+    const r = compilePac({ ...base, rules: [], mode: 'direct' });
+    expect(r.kind).toBe('direct');
+    expect(compilePac({ ...base, proxies: [] }).text).not.toContain('probe.pac-proxy-manager.invalid');
+    expect(compilePac({ ...base, probeHost: undefined }).text).not.toContain('invalid');
   });
 });

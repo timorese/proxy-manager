@@ -56,7 +56,7 @@ export function describeStatus(
   } else if (rev !== '' && rev !== state.appliedRev) {
     label = 'PENDING';
     tone = 'warn';
-  } else if (state.errors.length > 0) {
+  } else if (state.errors.length > 0 || state.fallbackUntil > 0) {
     tone = 'warn';
   }
   return {

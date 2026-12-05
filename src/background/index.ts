@@ -1,7 +1,8 @@
 /**
  * MV3 service worker. Event driven, stateless, no timers other than one short debounce.
  * All listeners are registered synchronously at top level so Chrome can wake the worker for them.
- * Nothing here runs on a schedule except `chrome.alarms` (only when a remote PAC has a refresh interval).
+ * Nothing here runs on a schedule except `chrome.alarms`: a remote PAC's refresh interval, and the DIRECT-failover
+ * retry (only while the proxy is down).
  */
 
 import { runInPlaceMigration } from '../migration/in-place.ts';
@@ -10,28 +11,43 @@ import type { RefreshResult, Request, Response, SyncResult } from '../shared/mes
 import { createRepositories } from '../storage/index.ts';
 import { chromeArea } from '../storage/kv.ts';
 import { ensureSchema } from '../storage/schema.ts';
+import { FAILOVER_ALARM, FailoverController, isProxyDown, probeProxy } from './failover.ts';
 import { SyncEngine } from './sync.ts';
 import { ALARM_NAME, ensureAlarm, refreshSources } from './updater.ts';
 
 const DEBOUNCE_MS = 250;
 const ERROR_THROTTLE_MS = 5_000;
 
-let services: { repos: ReturnType<typeof createRepositories>; engine: SyncEngine } | undefined;
+let services:
+  | { repos: ReturnType<typeof createRepositories>; engine: SyncEngine; failover: FailoverController }
+  | undefined;
 function svc() {
-  // Re-created lazily after every worker restart; holds no state that is not also in storage.
+  // Re-created lazily after every worker restart; holds no state that is not also in storage
+  // (except the failover grace timer, which lives far shorter than an idle worker).
   if (!services) {
     const repos = createRepositories();
-    services = { repos, engine: new SyncEngine({ repos, proxyApi: chromeProxyApi() }) };
+    const engine = new SyncEngine({ repos, proxyApi: chromeProxyApi() });
+    const failover = new FailoverController({
+      repos,
+      alarms: chrome.alarms,
+      sync: () => doSync(true),
+      probe: () => probeProxy(),
+      onBlink: () => engine.clearRuntimeErrors(isProxyDown),
+    });
+    services = { repos, engine, failover };
   }
   return services;
 }
 
 async function afterSync(r: SyncResult): Promise<void> {
   const { repos } = svc();
+  const fallback = r.state.appliedKind === 'pac' && r.state.fallbackUntil > 0; // proxy down, going DIRECT
   void chrome.action.setBadgeText({
-    text: r.state.appliedKind === 'clear' ? '' : r.state.errors.length ? '!' : 'ON',
+    text: r.state.appliedKind === 'clear' ? '' : fallback ? 'DIR' : r.state.errors.length ? '!' : 'ON',
   });
-  void chrome.action.setBadgeBackgroundColor({ color: r.state.errors.length ? '#d97706' : '#16a34a' });
+  void chrome.action.setBadgeBackgroundColor({
+    color: fallback || r.state.errors.length ? '#d97706' : '#16a34a',
+  });
   await ensureAlarm(chrome.alarms as never, await repos.pacs.list());
 }
 
@@ -64,6 +80,7 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.runtime.onStartup.addListener(() => {
   void (async () => {
+    if (await svc().failover.reset()) await doSync(true);
     await svc().engine.verify();
     await ensureAlarm(chrome.alarms as never, await svc().repos.pacs.list());
   })();
@@ -78,9 +95,11 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM_NAME) void doRefresh();
+  else if (alarm.name === FAILOVER_ALARM) void svc().failover.onAlarm();
 });
 
 chrome.proxy.onProxyError.addListener((details) => {
+  void svc().failover.onProxyError(details.error); // before the throttle: it must see the first error of a burst
   const t = Date.now();
   if (t - lastErrorAt < ERROR_THROTTLE_MS) return; // PAC errors can fire per request: do almost nothing
   lastErrorAt = t;

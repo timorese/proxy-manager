@@ -1,12 +1,20 @@
 import { newRev } from '../shared/ids.ts';
 import {
   DEFAULT_SETTINGS,
+  EMPTY_FAILOVER,
   EMPTY_STATE,
+  type FailoverRecord,
   type ProxyServer,
   type RuntimeState,
   type Settings,
 } from '../types/index.ts';
-import type { ProxyRepository, RevisionStore, SettingsRepository, StateRepository } from './repositories.ts';
+import type {
+  FailoverStore,
+  ProxyRepository,
+  RevisionStore,
+  SettingsRepository,
+  StateRepository,
+} from './repositories.ts';
 
 /** The subset of chrome.storage.StorageArea we use. Injectable for tests. */
 export interface KvArea {
@@ -20,6 +28,7 @@ export const KEYS = {
   rev: 'rev',
   state: 'state',
   schema: 'schema',
+  failover: 'failover',
 } as const;
 
 export const chromeArea = (): KvArea => chrome.storage.local as unknown as KvArea;
@@ -81,5 +90,19 @@ export class KvStateRepository implements StateRepository {
   }
   async set(state: RuntimeState): Promise<void> {
     await this.kv.set({ [KEYS.state]: state });
+  }
+}
+
+export class KvFailoverStore implements FailoverStore {
+  private readonly kv: KvArea;
+  constructor(kv: KvArea) {
+    this.kv = kv;
+  }
+  async get(): Promise<FailoverRecord> {
+    const r = await this.kv.get(KEYS.failover);
+    return { ...EMPTY_FAILOVER, ...(r[KEYS.failover] as Partial<FailoverRecord> | undefined) };
+  }
+  async set(record: FailoverRecord): Promise<void> {
+    await this.kv.set({ [KEYS.failover]: record });
   }
 }

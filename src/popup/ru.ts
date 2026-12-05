@@ -176,7 +176,10 @@ export const ru: Dictionary = {
     // settings
     Behaviour: 'Поведение',
     'Fall back to DIRECT if the proxy is down': 'Идти напрямую (DIRECT), если прокси недоступен',
-    'Appends "; DIRECT" to proxy chains': 'Добавляет «; DIRECT» в конец цепочки прокси',
+    'Only while the proxy has been unreachable for 3 s; switches back by itself when it answers again':
+      'Только когда прокси не отвечает дольше 3 с; как только он снова доступен, расширение само возвращается на него',
+    'Proxy unreachable: going DIRECT. Next check at {time}.':
+      'Прокси недоступен: идём напрямую (DIRECT). Следующая проверка в {time}.',
     'Bypass proxy for plain host names': 'Не использовать прокси для простых имён хостов',
     'Names without a dot (intranet, localhost) go DIRECT unless a rule matches':
       'Имена без точки (intranet, localhost) идут напрямую, если нет подходящего правила',

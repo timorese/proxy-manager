@@ -6,6 +6,7 @@ import { hashString } from '../shared/hash.ts';
 import type { SyncResult } from '../shared/messages.ts';
 import type { Repositories } from '../storage/index.ts';
 import type { AppError, ErrorCode, RuntimeState } from '../types/index.ts';
+import { PROBE_HOST } from './failover.ts';
 
 export interface SyncDeps {
   repos: Repositories;
@@ -81,12 +82,17 @@ export class SyncEngine {
       return { applied: false, skipped: 'up-to-date', hash: prev.appliedHash, state: prev };
     }
 
-    const [settings, proxies, rules, sources] = await Promise.all([
+    const [settings, proxies, rules, sources, failover] = await Promise.all([
       repos.settings.get(),
       repos.proxies.list(),
       repos.rules.getAll(),
       repos.pacs.list(),
+      repos.failover.get(),
     ]);
+    // `; DIRECT` only while the failover controller has declared the proxy down. A chain that always ends in
+    // DIRECT lets Chrome mark a briefly restarting local proxy "bad" for ~5 min and keep going DIRECT after it
+    // is back (see failover.ts); without DIRECT Chrome retries the proxy on the next request.
+    const fallingBack = settings.enabled && settings.failoverDirect && failover.since > 0;
     const errors: AppError[] = [];
     const at = this.now();
     const err = (code: ErrorCode, message: string) => errors.push({ code, message, at });
@@ -118,12 +124,13 @@ export class SyncEngine {
       }
       const res = compilePac({
         mode: settings.mode,
-        failoverDirect: settings.failoverDirect,
+        failoverDirect: fallingBack,
         bypassLocal: settings.bypassLocal,
         overridePac: settings.overridePac,
         proxies: enabledProxies,
         rules: rules.filter((r) => r.enabled),
         sources: usable,
+        probeHost: settings.failoverDirect ? PROBE_HOST : undefined,
       });
       if (res.stats.invalid > 0) err('invalid_rule', `${res.stats.invalid} invalid rule(s) ignored`);
       rulesCompiled = res.rulesCompiled;
@@ -140,6 +147,7 @@ export class SyncEngine {
       rulesTotal: rules.length,
       proxiesCount: enabledProxies.length,
       pacBytes,
+      fallbackUntil: fallingBack && plan.kind === 'pac' ? failover.retryAt : 0,
     };
 
     if (!opts.force && hash === prev.appliedHash && plan.kind === prev.appliedKind) {
@@ -188,6 +196,13 @@ export class SyncEngine {
       { code: 'proxy_runtime_error' as const, message, at: this.now() },
     ];
     await this.repos.state.set({ ...state, errors });
+  }
+
+  /** Drops runtime errors that no longer describe reality (e.g. "proxy unreachable" after the proxy answered again). */
+  async clearRuntimeErrors(match: (message: string) => boolean): Promise<void> {
+    const state = await this.repos.state.get();
+    const errors = state.errors.filter((e) => !(e.code === 'proxy_runtime_error' && match(e.message)));
+    if (errors.length !== state.errors.length) await this.repos.state.set({ ...state, errors });
   }
 
   /**
