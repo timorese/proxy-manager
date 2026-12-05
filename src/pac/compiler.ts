@@ -18,6 +18,21 @@ export interface PacConfig {
   sources: readonly { id: string; text: string }[];
   /** Host always answered with the proxy chain (the failover controller's health probe). */
   probeHost?: string;
+  /**
+   * Ready-made lists (src/lists), already reduced and encoded. Consulted only when no user rule matched:
+   * the user's own rules always win. Taken as-is (no per-entry work), so a 900k-domain list costs a string copy.
+   */
+  lists?: readonly ListLayer[];
+}
+
+/** Host table in the PAC's compact form: [group suffix, front-coded names] (see encodeHostGroups). */
+export type HostGroups = [suffix: string, encoded: string][];
+
+export interface ListLayer {
+  action: Action;
+  exact: HostGroups;
+  wild: HostGroups;
+  count: number;
 }
 
 export interface NormalizedConfig {
@@ -27,6 +42,8 @@ export interface NormalizedConfig {
   overridePac: boolean;
   sources: readonly { id: string; text: string }[];
   probeHost: string; // '' = none
+  /** List layers whose action differs from the default route (others change nothing), with effective actions. */
+  lists: ListLayer[];
   /** Effective rules after dedupe + redundancy elimination, keyed by normalised pattern. */
   exact: Map<string, Action>;
   wild: Map<string, Action>;
@@ -38,8 +55,14 @@ export interface CompileResult {
   /** `direct`: nothing to route, caller should not install a PAC at all. */
   kind: 'direct' | 'pac';
   text: string;
+  /** User rules + list entries in the PAC. */
   rulesCompiled: number;
-  stats: NormalizedConfig['stats'] & { bytes: number; exactRules: number; wildcardRules: number };
+  stats: NormalizedConfig['stats'] & {
+    bytes: number;
+    exactRules: number;
+    wildcardRules: number;
+    listRules: number;
+  };
   warnings: string[];
 }
 
@@ -81,7 +104,15 @@ export function normalize(cfg: PacConfig): NormalizedConfig {
     target.set(key, action);
   }
 
+  // A list that sends its sites where unlisted sites go anyway changes nothing: leave it out of the PAC.
+  const lists = (cfg.lists ?? [])
+    .map((l) => ({ ...l, action: effective(l.action) }))
+    .filter((l) => l.count > 0 && l.action !== fallback);
+
   const bypass = (host: string): boolean => cfg.bypassLocal && host.indexOf('.') < 0;
+  // With a list in the PAC, a rule that repeats the default is not redundant: it is an exception to the list.
+  const byDefault = (host: string): Action | undefined =>
+    lists.length > 0 || bypass(host) ? undefined : fallback;
   const exact = new Map<string, Action>();
   const wild = new Map<string, Action>();
   let redundant = 0;
@@ -90,13 +121,13 @@ export function normalize(cfg: PacConfig): NormalizedConfig {
   for (const [base, action] of wildAll) {
     const dot = base.indexOf('.');
     const inherited = dot < 0 ? undefined : lookupWildcard(wildAll, base.slice(dot + 1))?.action;
-    const implied = inherited ?? (bypass(base) ? undefined : fallback);
+    const implied = inherited ?? byDefault(base);
     if (implied === action) redundant++;
     else wild.set(base, action);
   }
   for (const [host, action] of exactAll) {
     const inherited = lookupWildcard(wildAll, host)?.action;
-    const implied = inherited ?? (bypass(host) ? undefined : fallback);
+    const implied = inherited ?? byDefault(host);
     if (implied === action) redundant++;
     else exact.set(host, action);
   }
@@ -108,6 +139,7 @@ export function normalize(cfg: PacConfig): NormalizedConfig {
     overridePac: Boolean(cfg.overridePac) && hasProxy && hasPac,
     sources: cfg.sources,
     probeHost: hasProxy && cfg.probeHost ? cfg.probeHost : '',
+    lists,
     exact,
     wild,
     stats: { rulesIn: cfg.rules.length, invalid, duplicates, redundant },
@@ -169,23 +201,28 @@ const DECODER =
   'function L(x,s,a,t){for(var i=0,n=s.length,p="",j,c,h;i<n;i=j){for(j=i+1;j<n;j++){c=s.charCodeAt(j);if(c>64&&c<91)break}' +
   'h=p.slice(0,s.charCodeAt(i)-65)+s.slice(i+1,j);t[h+x]=a;p=h}}';
 
+/** RFC 1918 + loopback + link-local IPv4 literals (a host name like "10.example.com" does not match). */
+export const PRIVATE_IP =
+  '/^(?:(?:10|127)(?:\\.\\d{1,3}){3}|(?:192\\.168|169\\.254|172\\.(?:1[6-9]|2\\d|3[01]))(?:\\.\\d{1,3}){2})$/';
+
 /** compile(): NormalizedConfig -> PAC text. Pure and deterministic. */
 export function compile(n: NormalizedConfig): CompileResult {
   const fallback: Action =
     n.mode === 'proxy' && n.chain ? 'proxy' : n.mode === 'pac' && n.sources.length ? 'pac' : 'direct';
   const exact = pack(n.exact);
   const wild = pack(n.wild);
-  const stats = { ...n.stats, exactRules: n.exact.size, wildcardRules: n.wild.size, bytes: 0 };
-  const rulesCompiled = n.exact.size + n.wild.size;
+  const listRules = n.lists.reduce((sum, l) => sum + l.count, 0);
+  const stats = { ...n.stats, exactRules: n.exact.size, wildcardRules: n.wild.size, listRules, bytes: 0 };
+  const rulesCompiled = n.exact.size + n.wild.size + listRules;
 
   if (rulesCompiled === 0 && fallback === 'direct') {
     return { kind: 'direct', text: '', rulesCompiled, stats, warnings: n.warnings };
   }
 
-  const usesProxy =
-    n.overridePac || fallback === 'proxy' || [...exact.keys(), ...wild.keys()].includes(ACTION_CODE.proxy);
+  const codes = new Set([...exact.keys(), ...wild.keys(), ...n.lists.map((l) => ACTION_CODE[l.action])]);
+  const usesProxy = n.overridePac || fallback === 'proxy' || codes.has(ACTION_CODE.proxy);
   const probe = usesProxy && n.probeHost !== ''; // nothing to probe when nothing is routed to the proxy
-  const usesPac = fallback === 'pac' || [...exact.keys(), ...wild.keys()].includes(ACTION_CODE.pac);
+  const usesPac = fallback === 'pac' || codes.has(ACTION_CODE.pac);
 
   let out = 'var D="DIRECT"';
   if (usesProxy) out += `,P=${JSON.stringify(n.chain)}`;
@@ -206,10 +243,18 @@ export function compile(n: NormalizedConfig): CompileResult {
 
   const hasExact = exact.size > 0;
   const hasWild = wild.size > 0;
-  if (hasExact || hasWild) {
+  // Lists get their own tables (F exact, G wildcard) consulted after the user's (E, W): user rules always win.
+  const listExact = n.lists.some((l) => l.exact.length > 0);
+  const listWild = n.lists.some((l) => l.wild.length > 0);
+  const tables: [name: string, used: boolean][] = [
+    ['E', hasExact],
+    ['W', hasWild],
+    ['F', listExact],
+    ['G', listWild],
+  ];
+  if (tables.some(([, used]) => used)) {
     out += DECODER;
-    if (hasExact) out += 'var E=Object.create(null);';
-    if (hasWild) out += 'var W=Object.create(null);';
+    for (const [name, used] of tables) if (used) out += `var ${name}=Object.create(null);`;
     for (const [table, packed] of [
       ['E', exact],
       ['W', wild],
@@ -222,22 +267,30 @@ export function compile(n: NormalizedConfig): CompileResult {
           out += `L("${suffix}","${enc}",${code},${table});`;
       }
     }
+    for (const l of n.lists) {
+      const code = ACTION_CODE[l.action];
+      for (const [suffix, enc] of l.exact) out += `L("${suffix}","${enc}",${code},F);`;
+      for (const [suffix, enc] of l.wild) out += `L("${suffix}","${enc}",${code},G);`;
+    }
   }
 
   const ret = (code: number, tail = ''): string =>
     (code === 1 ? 'return D' : code === 2 ? 'return P' : 'return Q(u,h)') + tail;
   out += 'function FindProxyForURL(u,h){';
   if (probe) out += `if(h===${JSON.stringify(n.probeHost)})return P;`;
-  if (hasExact || hasWild) {
-    out += 'if(h.charCodeAt(h.length-1)===46)h=h.slice(0,-1);var a';
-    if (hasExact && hasWild)
-      out += '=E[h];if(!a){var s=h,i;for(;;){a=W[s];if(a||(i=s.indexOf("."))<0)break;s=s.slice(i+1)}}';
-    else if (hasExact) out += '=E[h];';
-    else out += ';{var s=h,i;for(;;){a=W[s];if(a||(i=s.indexOf("."))<0)break;s=s.slice(i+1)}}';
-    const present = new Set([...exact.keys(), ...wild.keys()]);
-    for (const code of [1, 2, 3]) if (present.has(code)) out += `if(a===${code})${ret(code)};`;
+  if (tables.some(([, used]) => used)) {
+    // Lookup order: exact user rule, user wildcard (most specific first), exact list entry, list wildcard.
+    const walk = (t: string) =>
+      `if(!a){s=h;for(;;){a=${t}[s];if(a||(i=s.indexOf("."))<0)break;s=s.slice(i+1)}}`;
+    out += 'if(h.charCodeAt(h.length-1)===46)h=h.slice(0,-1);var a,s,i;';
+    if (hasExact) out += 'a=E[h];';
+    if (hasWild) out += walk('W');
+    if (listExact) out += 'if(!a)a=F[h];';
+    if (listWild) out += walk('G');
+    for (const code of [1, 2, 3]) if (codes.has(code)) out += `if(a===${code})${ret(code)};`;
   }
-  if (fallback !== 'direct' && n.bypassLocal) out += 'if(h.indexOf(".")<0)return D;';
+  // Local names and private IPv4 addresses (Throne's "ip_is_private: direct") never go through the proxy.
+  if (fallback !== 'direct' && n.bypassLocal) out += `if(h.indexOf(".")<0||${PRIVATE_IP}.test(h))return D;`;
   out += `${ret(ACTION_CODE[fallback])}}`;
 
   stats.bytes = out.length;

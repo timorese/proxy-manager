@@ -33,18 +33,35 @@ export function patternForSite(host: string, subdomains: boolean): string {
   return subdomains ? `*.${base}` : host;
 }
 
+/** Private IPv4 literal (RFC 1918, loopback, link-local): the PAC sends these DIRECT like plain host names. */
+export const isPrivateIp = (host: string): boolean =>
+  /^(?:(?:10|127)(?:\.\d{1,3}){3}|(?:192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2})$/.test(
+    host,
+  );
+
+/** A ready-made list entry that matched the host. */
+export interface ListHit {
+  action: Action;
+  /** List name. */
+  list: string;
+  /** The matching entry (`*.example.com` or `example.com`). */
+  via: string;
+}
+
 export interface Route {
   action: Action;
-  kind: 'off' | 'rule' | 'local' | 'default';
-  /** The matching pattern when kind === 'rule'. */
+  kind: 'off' | 'rule' | 'list' | 'local' | 'default';
+  /** The matching pattern when kind === 'rule' or 'list'. */
   via?: string;
+  /** List name when kind === 'list'. */
+  list?: string;
   /** Why the shown action differs from what was configured. */
   note?: string;
 }
 
 /**
  * Explains how the compiled PAC treats `host` (same priority as the compiler / matcher):
- * rule (exact, then most specific wildcard) → plain-hostname bypass → default mode.
+ * user rule (exact, then most specific wildcard) → ready-made list → local name / private IP bypass → default mode.
  * `rules` are the stored rules returned by RuleRepository.getMany(candidatePatterns(host)).
  */
 export function explainRoute(
@@ -52,6 +69,7 @@ export function explainRoute(
   settings: Pick<Settings, 'enabled' | 'mode' | 'bypassLocal'>,
   have: { proxies: boolean; pacs: boolean },
   rules: readonly Rule[],
+  list?: ListHit,
 ): Route {
   if (!settings.enabled) return { action: 'direct', kind: 'off', note: 'Proxy is OFF' };
   const degrade = (a: Action): { action: Action; note?: string } =>
@@ -62,14 +80,19 @@ export function explainRoute(
         : { action: a };
   const hit = lookup(buildIndex(rules), host);
   if (hit) return { ...degrade(hit.action), kind: 'rule', via: hit.via };
+  if (list) return { ...degrade(list.action), kind: 'list', via: list.via, list: list.list };
   if (settings.bypassLocal && !host.includes('.'))
     return { action: 'direct', kind: 'local', note: 'plain host name' };
+  if (settings.bypassLocal && settings.mode !== 'direct' && isPrivateIp(host))
+    return { action: 'direct', kind: 'local', note: 'private address' };
   return { ...degrade(settings.mode), kind: 'default' };
 }
 
 export const describeVia = (r: Route, mode: string): string =>
   r.kind === 'rule'
     ? t('rule {x}', { x: r.via ?? '' })
-    : r.kind === 'default'
-      ? t('default ({mode} mode)', { mode: t(mode) })
-      : t(r.note ?? '');
+    : r.kind === 'list'
+      ? t('list {name}: {x}', { name: r.list ?? '', x: r.via ?? '' })
+      : r.kind === 'default'
+        ? t('default ({mode} mode)', { mode: t(mode) })
+        : t(r.note ?? '');

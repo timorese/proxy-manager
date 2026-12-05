@@ -1,7 +1,7 @@
 /**
  * MV3 service worker. Event driven, stateless, no timers other than one short debounce.
  * All listeners are registered synchronously at top level so Chrome can wake the worker for them.
- * Nothing here runs on a schedule except `chrome.alarms`: a remote PAC's refresh interval, and the DIRECT-failover
+ * Nothing here runs on a schedule except `chrome.alarms`: a remote PAC's refresh interval, the ready-made lists' hourly check, and the DIRECT-failover
  * retry (only while the proxy is down).
  */
 
@@ -12,6 +12,7 @@ import { createRepositories } from '../storage/index.ts';
 import { chromeArea } from '../storage/kv.ts';
 import { ensureSchema } from '../storage/schema.ts';
 import { FAILOVER_ALARM, FailoverController, isProxyDown, probeProxy } from './failover.ts';
+import { ensureListAlarm, LIST_ALARM, refreshLists } from './lists.ts';
 import { SyncEngine } from './sync.ts';
 import { ALARM_NAME, ensureAlarm, refreshSources } from './updater.ts';
 
@@ -49,6 +50,7 @@ async function afterSync(r: SyncResult): Promise<void> {
     color: fallback || r.state.errors.length ? '#d97706' : '#16a34a',
   });
   await ensureAlarm(chrome.alarms as never, await repos.pacs.list());
+  await ensureListAlarm(chrome.alarms as never, (await repos.settings.get()).profile !== 'none');
 }
 
 async function doSync(force = false): Promise<SyncResult> {
@@ -62,6 +64,12 @@ async function doRefresh(id?: string): Promise<RefreshResult> {
   const res = await refreshSources({ repos }, id);
   // refreshSources bumps the revision when a body changed; the sync below is then a real rebuild, otherwise a no-op.
   res.sync = await doSync(false);
+  return res;
+}
+
+async function doLists(force = false): Promise<RefreshResult> {
+  const res = await refreshLists({ repos: svc().repos }, { force });
+  res.sync = await doSync(false); // a real rebuild only when a list changed (refreshLists bumped the revision)
   return res;
 }
 
@@ -96,6 +104,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM_NAME) void doRefresh();
   else if (alarm.name === FAILOVER_ALARM) void svc().failover.onAlarm();
+  else if (alarm.name === LIST_ALARM) void doLists();
 });
 
 chrome.proxy.onProxyError.addListener((details) => {
@@ -118,6 +127,11 @@ chrome.runtime.onMessage.addListener((msg: Request, _sender, sendResponse) => {
   if (msg?.t === 'sync') {
     clearTimeout(debounce);
     reply(doSync(msg.force));
+    return true;
+  }
+  if (msg?.t === 'lists') {
+    clearTimeout(debounce);
+    reply(doLists(msg.force));
     return true;
   }
   if (msg?.t === 'refresh') {

@@ -11,6 +11,7 @@ export const ERROR_TITLE: Record<ErrorCode, string> = {
   invalid_rule: 'Invalid domain rule',
   controlled_by_other: 'Proxy controlled by another extension',
   proxy_runtime_error: 'Proxy error',
+  list_failed: 'List download failed',
 };
 
 export interface StatusView {
@@ -19,6 +20,8 @@ export interface StatusView {
   modeText: string;
   proxies: string[];
   rules: number;
+  /** Entries of the active ready-made lists in the applied PAC. */
+  listRules: number;
   pac: string;
 }
 
@@ -62,9 +65,10 @@ export function describeStatus(
   return {
     label,
     tone,
-    modeText: rules > 0 ? t('{mode} + rules', { mode: base }) : base,
+    modeText: rules > 0 || state.listRules > 0 ? t('{mode} + rules', { mode: base }) : base,
     proxies: proxies.filter((p) => p.enabled).map(serializeProxy),
     rules,
+    listRules: settings.enabled ? state.listRules : 0,
     pac,
   };
 }

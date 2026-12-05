@@ -1,4 +1,5 @@
-import { compilePac } from '../pac/compiler.ts';
+import { profileById } from '../lists/catalog.ts';
+import { compilePac, type ListLayer } from '../pac/compiler.ts';
 import { validatePacSource } from '../pac/pac-source.ts';
 import { type ApplyPlan, applyPlan, type ProxyApi } from '../proxy/apply.ts';
 import { validateProxy } from '../proxy/serialize.ts';
@@ -99,6 +100,7 @@ export class SyncEngine {
 
     let plan: ApplyPlan;
     let rulesCompiled = 0;
+    let listRules = 0;
     let pacBytes = 0;
     const enabledProxies = proxies.filter((p) => p.enabled);
     for (const p of enabledProxies) {
@@ -122,6 +124,16 @@ export class SyncEngine {
         if (check.ok) usable.push({ id: s.id, text: body });
         else err('pac_compile_failed', `${s.name}: ${check.reason}`);
       }
+      const lists: ListLayer[] = [];
+      const profile = profileById(settings.profile);
+      if (profile) {
+        const data = await repos.lists.getMany(profile.lists);
+        const missing = profile.lists.filter((id) => !data.has(id));
+        // Not downloaded yet (or every download failed): the profile works with what it has; the popup shows why.
+        if (missing.length) err('list_failed', `${missing.join(', ')}: not downloaded yet`);
+        for (const d of data.values())
+          lists.push({ action: profile.action, exact: d.exact, wild: d.wild, count: d.count });
+      }
       const res = compilePac({
         mode: settings.mode,
         failoverDirect: fallingBack,
@@ -131,7 +143,9 @@ export class SyncEngine {
         rules: rules.filter((r) => r.enabled),
         sources: usable,
         probeHost: settings.failoverDirect ? PROBE_HOST : undefined,
+        lists,
       });
+      listRules = res.stats.listRules;
       if (res.stats.invalid > 0) err('invalid_rule', `${res.stats.invalid} invalid rule(s) ignored`);
       rulesCompiled = res.rulesCompiled;
       pacBytes = res.text.length;
@@ -145,6 +159,7 @@ export class SyncEngine {
       appliedAt: prev.appliedAt,
       rulesCompiled,
       rulesTotal: rules.length,
+      listRules,
       proxiesCount: enabledProxies.length,
       pacBytes,
       fallbackUntil: fallingBack && plan.kind === 'pac' ? failover.retryAt : 0,

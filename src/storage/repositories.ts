@@ -1,4 +1,14 @@
-import type { FailoverRecord, PacSource, ProxyServer, Rule, RuntimeState, Settings } from '../types/index.ts';
+import type { ListData } from '../lists/build.ts';
+import type {
+  FailoverRecord,
+  ListId,
+  ListMeta,
+  PacSource,
+  ProxyServer,
+  Rule,
+  RuntimeState,
+  Settings,
+} from '../types/index.ts';
 
 /**
  * Repository interfaces. UI, service worker and tests depend on these only; no consumer touches
@@ -56,6 +66,22 @@ export interface FailoverStore {
   set(record: FailoverRecord): Promise<void>;
 }
 
+/** Ready-made lists, reduced and encoded (IndexedDB: up to ~6 MB each). */
+export interface ListRepository {
+  /** Cheap presence check (no data read). */
+  has(id: ListId): Promise<boolean>;
+  getMany(ids: readonly ListId[]): Promise<Map<ListId, ListData>>;
+  put(data: ListData): Promise<void>;
+  delete(ids: readonly ListId[]): Promise<void>;
+}
+
+/** Download metadata of the lists (chrome.storage, so the popup gets it with its first read). */
+export interface ListMetaStore {
+  getAll(): Promise<Partial<Record<ListId, ListMeta>>>;
+  get(id: ListId): Promise<ListMeta>;
+  set(id: ListId, meta: ListMeta): Promise<void>;
+}
+
 export interface Repositories {
   rules: RuleRepository;
   pacs: PacRepository;
@@ -64,4 +90,6 @@ export interface Repositories {
   revision: RevisionStore;
   state: StateRepository;
   failover: FailoverStore;
+  lists: ListRepository;
+  listMeta: ListMetaStore;
 }

@@ -5,6 +5,20 @@ export type Mode = 'direct' | 'proxy' | 'pac';
 export type ProxyScheme = 'http' | 'https' | 'socks4' | 'socks5';
 export type Theme = 'auto' | 'light' | 'dark';
 export type Language = 'auto' | 'en' | 'ru';
+/** Ready-made list profile (src/lists/catalog.ts), like Throne's route profiles. 'none' = only the user's rules. */
+export type ProfileId =
+  | 'none'
+  | 'bypass-russia'
+  | 'proxy-russia-blocked'
+  | 'proxy-antizapret'
+  | 'proxy-refilter';
+export type ListId =
+  | 'geosite-ru'
+  | 'geosite-category-ru'
+  | 'geosite-ru-available-only-inside'
+  | 'geosite-ru-blocked'
+  | 'antizapret'
+  | 'refilter-domains';
 
 /** `pattern` is already normalised: lowercase ASCII, no trailing dot, optional `*.` prefix. It is the primary key. */
 export interface Rule {
@@ -58,6 +72,8 @@ export interface Settings {
   bypassLocal: boolean;
   /** When a PAC source answers with a proxy, answer with the user's own proxy chain instead (legacy "override PAC"). */
   overridePac: boolean;
+  /** Ready-made lists in use. Their sites take the profile's action unless a user rule says otherwise. */
+  profile: ProfileId;
   theme: Theme;
   language: Language;
 }
@@ -68,6 +84,7 @@ export const DEFAULT_SETTINGS: Settings = {
   failoverDirect: true,
   bypassLocal: true,
   overridePac: false,
+  profile: 'none',
   theme: 'auto',
   language: 'auto',
 };
@@ -79,7 +96,8 @@ export type ErrorCode =
   | 'invalid_proxy'
   | 'invalid_rule'
   | 'controlled_by_other'
-  | 'proxy_runtime_error';
+  | 'proxy_runtime_error'
+  | 'list_failed';
 
 export interface AppError {
   code: ErrorCode;
@@ -97,6 +115,8 @@ export interface RuntimeState {
   pacBytes: number;
   rulesCompiled: number;
   rulesTotal: number;
+  /** Entries of the active profile's lists in the applied PAC (0 when the lists change nothing). */
+  listRules: number;
   proxiesCount: number;
   errors: AppError[];
   /** Display only: when the applied PAC goes DIRECT because the proxy is down, the time of the next retry; else 0. */
@@ -111,6 +131,7 @@ export const EMPTY_STATE: RuntimeState = {
   pacBytes: 0,
   rulesCompiled: 0,
   rulesTotal: 0,
+  listRules: 0,
   proxiesCount: 0,
   errors: [],
   fallbackUntil: 0,
@@ -130,5 +151,35 @@ export interface FailoverRecord {
   /** Last time the worker removed `; DIRECT`. An error soon after means the proxy is still down. */
   returnedAt: number;
 }
+
+/** Download state of one ready-made list (chrome.storage, small). The list itself lives in IndexedDB. */
+export interface ListMeta {
+  lastAttemptAt: number;
+  lastSuccessAt: number;
+  etag: string;
+  lastModified: string;
+  /** Hash of the downloaded file. */
+  hash: string;
+  /** Size of the downloaded file. */
+  bytes: number;
+  /** Host entries after reduction. */
+  count: number;
+  /** IP ranges in the file (not usable in a PAC). */
+  ipRanges: number;
+  /** Empty when the last attempt succeeded. */
+  error: string;
+}
+
+export const EMPTY_LIST_META: ListMeta = {
+  lastAttemptAt: 0,
+  lastSuccessAt: 0,
+  etag: '',
+  lastModified: '',
+  hash: '',
+  bytes: 0,
+  count: 0,
+  ipRanges: 0,
+  error: '',
+};
 
 export const EMPTY_FAILOVER: FailoverRecord = { since: 0, step: 0, retryAt: 0, returnedAt: 0 };

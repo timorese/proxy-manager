@@ -5,6 +5,8 @@ import { KEYS } from '../storage/kv.ts';
 import {
   DEFAULT_SETTINGS,
   EMPTY_STATE,
+  type ListId,
+  type ListMeta,
   type ProxyServer,
   type RuntimeState,
   type Settings,
@@ -17,6 +19,8 @@ export interface Snapshot {
   proxies: ProxyServer[];
   state: RuntimeState;
   rev: string;
+  /** Download state of the ready-made lists. */
+  lists: Partial<Record<ListId, ListMeta>>;
 }
 
 type Listener = (s: Snapshot, changed: ReadonlySet<keyof Snapshot>) => void;
@@ -27,16 +31,17 @@ type Listener = (s: Snapshot, changed: ReadonlySet<keyof Snapshot>) => void;
  * Subscribers get the set of changed keys so each view updates only its own DOM.
  */
 class Store {
-  snap: Snapshot = { settings: DEFAULT_SETTINGS, proxies: [], state: EMPTY_STATE, rev: '' };
+  snap: Snapshot = { settings: DEFAULT_SETTINGS, proxies: [], state: EMPTY_STATE, rev: '', lists: {} };
   private listeners = new Set<Listener>();
 
   async load(): Promise<Snapshot> {
-    const r = await chrome.storage.local.get([KEYS.settings, KEYS.proxies, KEYS.state, KEYS.rev]);
+    const r = await chrome.storage.local.get([KEYS.settings, KEYS.proxies, KEYS.state, KEYS.rev, KEYS.lists]);
     this.snap = {
       settings: { ...DEFAULT_SETTINGS, ...(r[KEYS.settings] as Partial<Settings> | undefined) },
       proxies: (r[KEYS.proxies] as ProxyServer[] | undefined) ?? [],
       state: { ...EMPTY_STATE, ...(r[KEYS.state] as Partial<RuntimeState> | undefined) },
       rev: (r[KEYS.rev] as string | undefined) ?? '',
+      lists: (r[KEYS.lists] as Snapshot['lists'] | undefined) ?? {},
     };
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local') return;
@@ -61,6 +66,10 @@ class Store {
       if (changes[KEYS.rev]) {
         next.rev = rev ?? '';
         changed.add('rev');
+      }
+      if (changes[KEYS.lists]) {
+        next.lists = (changes[KEYS.lists]?.newValue as Snapshot['lists'] | undefined) ?? {};
+        changed.add('lists');
       }
       if (changed.size === 0) return;
       this.snap = next;
@@ -110,5 +119,6 @@ async function send<T>(msg: Request): Promise<T> {
 
 /** Apply right now (used by the master toggle and explicit buttons): returns the outcome, wakes the worker if needed. */
 export const syncNow = (force = false): Promise<SyncResult> => send<SyncResult>({ t: 'sync', force });
+export const refreshLists = (force = false): Promise<RefreshResult> => send({ t: 'lists', force });
 export const refreshPac = (id?: string): Promise<RefreshResult> =>
   id ? send({ t: 'refresh', id }) : send({ t: 'refresh' });

@@ -60,7 +60,7 @@ export function createSettingsView(): View {
   );
   const bypass = check(
     t('Bypass proxy for plain host names'),
-    t('Names without a dot (intranet, localhost) go DIRECT unless a rule matches'),
+    t('Names without a dot (intranet, localhost) and private IP addresses go DIRECT unless a rule matches'),
     () => s().bypassLocal,
     (v) => void saveSettings({ bypassLocal: v }).then(() => syncNow()),
   );

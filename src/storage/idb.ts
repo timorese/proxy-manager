@@ -1,11 +1,14 @@
-import type { PacSource, Rule } from '../types/index.ts';
-import type { PacRepository, RuleRepository } from './repositories.ts';
+import type { ListData } from '../lists/build.ts';
+import type { ListId, PacSource, Rule } from '../types/index.ts';
+import type { ListRepository, PacRepository, RuleRepository } from './repositories.ts';
 
 export const DB_NAME = 'ppm2';
-export const DB_VERSION = 1;
+/** v2: + `lists` (ready-made lists). Upgrades only add stores. */
+export const DB_VERSION = 2;
 const RULES = 'ruleBuckets';
 const PACS = 'pacs';
 const BODIES = 'pacBodies';
+const LISTS = 'lists';
 
 const done = (tx: IDBTransaction): Promise<void> =>
   new Promise((resolve, reject) => {
@@ -36,6 +39,7 @@ export class Database {
         if (!db.objectStoreNames.contains(RULES)) db.createObjectStore(RULES, { keyPath: 'id' });
         if (!db.objectStoreNames.contains(PACS)) db.createObjectStore(PACS, { keyPath: 'id' });
         if (!db.objectStoreNames.contains(BODIES)) db.createObjectStore(BODIES);
+        if (!db.objectStoreNames.contains(LISTS)) db.createObjectStore(LISTS, { keyPath: 'id' });
       };
       r.onsuccess = () => {
         const db = r.result;
@@ -224,5 +228,45 @@ export class IdbPacRepository implements PacRepository {
       }),
     );
     return out;
+  }
+}
+
+export class IdbListRepository implements ListRepository {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+
+  async has(id: ListId): Promise<boolean> {
+    const db = await this.db.open();
+    return (await req(db.transaction(LISTS, 'readonly').objectStore(LISTS).count(id))) > 0;
+  }
+
+  async getMany(ids: readonly ListId[]): Promise<Map<ListId, ListData>> {
+    const out = new Map<ListId, ListData>();
+    if (ids.length === 0) return out;
+    const db = await this.db.open();
+    const store = db.transaction(LISTS, 'readonly').objectStore(LISTS);
+    await Promise.all(
+      ids.map(async (id) => {
+        const d = await req(store.get(id) as IDBRequest<ListData | undefined>);
+        if (d) out.set(id, d);
+      }),
+    );
+    return out;
+  }
+
+  async put(data: ListData): Promise<void> {
+    const db = await this.db.open();
+    const tx = db.transaction(LISTS, 'readwrite');
+    tx.objectStore(LISTS).put(data);
+    await done(tx);
+  }
+
+  async delete(ids: readonly ListId[]): Promise<void> {
+    const db = await this.db.open();
+    const tx = db.transaction(LISTS, 'readwrite');
+    for (const id of ids) tx.objectStore(LISTS).delete(id);
+    await done(tx);
   }
 }

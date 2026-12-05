@@ -1,3 +1,5 @@
+import { listMatch } from '../../lists/build.ts';
+import { LISTS, profileById } from '../../lists/catalog.ts';
 import { formatProxy, parseProxy } from '../../proxy/serialize.ts';
 import { newId } from '../../shared/ids.ts';
 import type { Action, Mode, PacSource, ProxyServer, Rule } from '../../types/index.ts';
@@ -8,11 +10,13 @@ import {
   describeVia,
   explainRoute,
   hostOfUrl,
+  type ListHit,
   patternForSite,
   type Route,
 } from '../route.ts';
 import { collectErrors, describeStatus, ERROR_TITLE } from '../status.ts';
 import { commit, repos, rulesState, saveProxies, saveSettings, store, syncNow } from '../store.ts';
+import { createProfilesSection } from './profiles.ts';
 import type { View } from './types.ts';
 
 const MODES: { id: Mode; label: string; hint: string }[] = [
@@ -99,6 +103,8 @@ export function createHomeView(): View {
   // ---- current site: which route applies, and one-click "add to list" ------------------------
   let siteHost = '';
   let siteRules: Rule[] = [];
+  /** Entry of the active profile's lists that matches the current site. */
+  let siteList: ListHit | undefined;
   /** The active tab was still loading `siteHost` when the popup opened (e.g. a blocked site hanging until timeout). */
   let pendingNav: { tabId: number; url: string } | undefined;
   const siteName = h('b', { class: 'mono ellipsis' });
@@ -141,6 +147,7 @@ export function createHomeView(): View {
       store.snap.settings,
       { proxies: store.snap.proxies.some((p) => p.enabled), pacs: (pacs ?? []).some((p) => p.enabled) },
       siteRules,
+      siteList,
     );
 
   const renderSite = () => {
@@ -171,6 +178,27 @@ export function createHomeView(): View {
 
   const loadSiteRules = async () => {
     siteRules = (await repos.rules.getMany(candidatePatterns(siteHost))).filter((r) => r.enabled);
+    renderSite();
+  };
+
+  /** Looks the site up in the active profile's lists (read from IndexedDB; only the matching groups are decoded). */
+  let listKey = '';
+  const loadSiteList = async () => {
+    const p = profileById(store.snap.settings.profile);
+    const key = p ? `${p.id}:${p.lists.map((id) => store.snap.lists[id]?.hash ?? '').join(',')}` : '';
+    if (!siteHost || key === listKey) return;
+    listKey = key;
+    let hit: ListHit | undefined;
+    if (p) {
+      for (const [id, data] of await repos.lists.getMany(p.lists)) {
+        const via = listMatch(data, siteHost);
+        if (via) {
+          hit = { action: p.action, list: LISTS[id].name, via };
+          break;
+        }
+      }
+    }
+    siteList = hit;
     renderSite();
   };
 
@@ -207,15 +235,20 @@ export function createHomeView(): View {
         siteHost = '';
       }
     }
-    if (siteHost) await loadSiteRules();
+    if (siteHost) {
+      await loadSiteRules();
+      await loadSiteList();
+    }
   };
 
+  const profiles = createProfilesSection();
   const el = h(
     'div',
     { class: 'view-enter', style: 'display:flex;flex-direction:column;gap:10px' },
     alerts,
     status,
     siteCard,
+    profiles.el,
     h('section', null, h('h3', { text: t('Default for unlisted sites') }), seg, hint),
     h(
       'section',
@@ -241,7 +274,12 @@ export function createHomeView(): View {
     setText(stMode, s.modeText);
     setText(stProxies, s.proxies.length ? s.proxies.join('\n') : '—');
     stProxies.style.whiteSpace = 'pre-line';
-    setText(stRules, String(s.rules));
+    setText(
+      stRules,
+      s.listRules > 0
+        ? t('{n} + {list} from the list', { n: s.rules, list: s.listRules.toLocaleString() })
+        : String(s.rules),
+    );
     setText(stPac, s.pac);
     const errors = collectErrors(state, pacs);
     const fallback =
@@ -308,6 +346,10 @@ export function createHomeView(): View {
   store.subscribe((_s, changed) => {
     if (changed.has('proxies')) renderProxies();
     if (changed.has('settings')) renderMode();
+    if (changed.has('settings') || changed.has('lists')) {
+      profiles.render();
+      void loadSiteList();
+    }
     renderStatus();
     renderSite();
   });

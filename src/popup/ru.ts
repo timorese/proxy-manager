@@ -181,8 +181,8 @@ export const ru: Dictionary = {
     'Proxy unreachable: going DIRECT. Next check at {time}.':
       'Прокси недоступен: идём напрямую (DIRECT). Следующая проверка в {time}.',
     'Bypass proxy for plain host names': 'Не использовать прокси для простых имён хостов',
-    'Names without a dot (intranet, localhost) go DIRECT unless a rule matches':
-      'Имена без точки (intranet, localhost) идут напрямую, если нет подходящего правила',
+    'Names without a dot (intranet, localhost) and private IP addresses go DIRECT unless a rule matches':
+      'Имена без точки (intranet, localhost) и локальные IP-адреса идут напрямую, если нет подходящего правила',
     Appearance: 'Оформление',
     Theme: 'Тема',
     Language: 'Язык',
@@ -193,6 +193,25 @@ export const ru: Dictionary = {
     'Open with {key} · change in chrome://extensions/shortcuts':
       'Открывается по {key} · изменить: chrome://extensions/shortcuts',
     'No shortcut set · chrome://extensions/shortcuts': 'Сочетание не задано · chrome://extensions/shortcuts',
+    // ready-made lists (Throne route profiles)
+    'Ready-made lists': 'Готовые списки',
+    'My rules only': 'Только мои правила',
+    'No ready-made list': 'Без готового списка',
+    'Everything via proxy, Russian sites direct': 'Всё через прокси, российские сайты напрямую',
+    'Sites blocked in Russia via proxy (runetfreedom)':
+      'Заблокированное в России — через прокси (runetfreedom)',
+    'Full registry of blocked domains, ~900k (heavy: applying takes ~2 s)':
+      'Полный реестр блокировок, ~900 тыс. доменов (тяжёлый: применяется ~2 с)',
+    'Blocked sites, curated by Re-filter': 'Заблокированные сайты, список Re-filter',
+    '{n} domains ({how}) · updated {when}': 'Доменов: {n} ({how}) · обновлено {when}',
+    'via proxy': 'через прокси',
+    'Without access to github.com the list cannot be downloaded.':
+      'Без доступа к github.com список не скачать.',
+    'Your own rules take priority over the list.': 'Ваши правила важнее списка.',
+    'List download failed': 'Не удалось скачать список',
+    'list {name}: {x}': 'список {name}: {x}',
+    'private address': 'локальный адрес',
+    '{n} + {list} from the list': '{n} + {list} из списка',
     'Re-apply now': 'Применить заново',
     'Export diagnostics': 'Экспорт диагностики',
     'Saved. The file contains no domains, hosts or URL paths.':

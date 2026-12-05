@@ -2,14 +2,18 @@ import { newRev } from '../shared/ids.ts';
 import {
   DEFAULT_SETTINGS,
   EMPTY_FAILOVER,
+  EMPTY_LIST_META,
   EMPTY_STATE,
   type FailoverRecord,
+  type ListId,
+  type ListMeta,
   type ProxyServer,
   type RuntimeState,
   type Settings,
 } from '../types/index.ts';
 import type {
   FailoverStore,
+  ListMetaStore,
   ProxyRepository,
   RevisionStore,
   SettingsRepository,
@@ -29,6 +33,7 @@ export const KEYS = {
   state: 'state',
   schema: 'schema',
   failover: 'failover',
+  lists: 'lists',
 } as const;
 
 export const chromeArea = (): KvArea => chrome.storage.local as unknown as KvArea;
@@ -104,5 +109,24 @@ export class KvFailoverStore implements FailoverStore {
   }
   async set(record: FailoverRecord): Promise<void> {
     await this.kv.set({ [KEYS.failover]: record });
+  }
+}
+
+/** All list metadata under one key: it is tiny and the popup wants all of it at once. */
+export class KvListMetaStore implements ListMetaStore {
+  private readonly kv: KvArea;
+  constructor(kv: KvArea) {
+    this.kv = kv;
+  }
+  async getAll(): Promise<Partial<Record<ListId, ListMeta>>> {
+    const r = await this.kv.get(KEYS.lists);
+    return (r[KEYS.lists] as Partial<Record<ListId, ListMeta>> | undefined) ?? {};
+  }
+  async get(id: ListId): Promise<ListMeta> {
+    return { ...EMPTY_LIST_META, ...(await this.getAll())[id] };
+  }
+  async set(id: ListId, meta: ListMeta): Promise<void> {
+    // Read-modify-write of one small object; all writers are in the worker and serialised per list.
+    await this.kv.set({ [KEYS.lists]: { ...(await this.getAll()), [id]: meta } });
   }
 }

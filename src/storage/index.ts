@@ -1,8 +1,9 @@
-import { Database, IdbPacRepository, IdbRuleRepository } from './idb.ts';
+import { Database, IdbListRepository, IdbPacRepository, IdbRuleRepository } from './idb.ts';
 import {
   chromeArea,
   type KvArea,
   KvFailoverStore,
+  KvListMetaStore,
   KvProxyRepository,
   KvRevisionStore,
   KvSettingsRepository,
@@ -22,5 +23,7 @@ export function createRepositories(kv: KvArea = chromeArea(), idb: IDBFactory = 
     revision: new KvRevisionStore(kv),
     state: new KvStateRepository(kv),
     failover: new KvFailoverStore(kv),
+    lists: new IdbListRepository(db),
+    listMeta: new KvListMetaStore(kv),
   };
 }

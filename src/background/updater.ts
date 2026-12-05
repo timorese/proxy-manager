@@ -21,7 +21,7 @@ export interface UpdaterDeps {
 export function describeNetworkError(e: unknown): string {
   const msg = e instanceof Error ? e.message : 'network error';
   return e instanceof TypeError
-    ? `${msg} (no host permission or CORS, TLS certificate problem, or server unreachable)`
+    ? `${msg} (no host permission or CORS, TLS certificate problem, proxy or server unreachable)`
     : msg;
 }
 
